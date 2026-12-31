@@ -26,9 +26,9 @@ const CURSOR_MOVE_URL_GUARD = '['
 const CSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g
 const CONTROL_PATTERN = /[\x00-\x08\x0b-\x1f\x7f]/g
 
-// URL validates candidates later; exclude terminal punctuation here.
+// URL validates candidates later; keep \u3002/\u00b7 here so hostname parsing can distinguish them.
 const URL_CANDIDATE_PATTERN =
-  /\bhttps?:\/\/[^\s<>"'`\u3002\u3001\uff0c\uff1b\uff1a\uff1f\uff01\u00b7\u2026\uff09\u3011\u300d\u300f\u3009\u300b]+/gi
+  /\bhttps?:\/\/[^\s<>"'`\u3001\uff0c\uff1b\uff1a\uff1f\uff01\u2026\uff09\u3011\u300d\u300f\u3009\u300b]+/gi
 
 export type CacheKey = string
 type ObservedListener = { kind: 'present'; pid?: number; host?: string }
@@ -150,10 +150,10 @@ export function stripTerminalControls(text: string): string {
 export function extractUrlCandidates(cleaned: string): URL[] {
   const results: URL[] = []
   for (const match of cleaned.matchAll(URL_CANDIDATE_PATTERN)) {
-    let candidate = match[0]
-    if (candidate.length > URL_CANDIDATE_LIMIT) {
+    if (match[0].length > URL_CANDIDATE_LIMIT) {
       continue
     }
+    let candidate = trimCjkSentencePunctuation(match[0])
     while (
       candidate.length > 0 &&
       /[.,;:!?)\]}>'"`\u3002\u3001\uff0c\uff1b\uff1a\uff1f\uff01\u00b7\u2026\uff09\u3011\u300d\u300f\u3009\u300b]/.test(
@@ -170,6 +170,58 @@ export function extractUrlCandidates(cleaned: string): URL[] {
     }
   }
   return results
+}
+
+function trimCjkSentencePunctuation(candidate: string): string {
+  const authorityStart = candidate.indexOf('://') + 3
+  const authorityEndOffset = candidate.slice(authorityStart).search(/[/?#]/)
+  const authorityEnd =
+    authorityEndOffset === -1 ? candidate.length : authorityStart + authorityEndOffset
+  const userInfoEnd = candidate.lastIndexOf('@', authorityEnd - 1)
+  const hostStart = userInfoEnd >= authorityStart ? userInfoEnd + 1 : authorityStart
+  let hostEnd = authorityEnd
+  if (candidate[hostStart] === '[') {
+    const closingBracket = candidate.indexOf(']', hostStart)
+    hostEnd = closingBracket === -1 ? authorityEnd : Math.min(closingBracket + 1, authorityEnd)
+  } else {
+    const portStart = candidate.indexOf(':', hostStart)
+    if (portStart !== -1 && portStart < authorityEnd) {
+      hostEnd = portStart
+    }
+  }
+
+  for (let index = hostStart; index < candidate.length; index++) {
+    if (candidate[index] !== '\u3002' && candidate[index] !== '\u00b7') {
+      continue
+    }
+    if (index >= hostEnd) {
+      return candidate.slice(0, index)
+    }
+    let segmentEnd = index + 1
+    while (
+      segmentEnd < hostEnd &&
+      candidate[segmentEnd] !== '\u3002' &&
+      candidate[segmentEnd] !== '\u00b7'
+    ) {
+      segmentEnd++
+    }
+    if (segmentEnd === index + 1) {
+      return candidate.slice(0, index)
+    }
+    if (segmentEnd < hostEnd || hostEnd < candidate.length) {
+      continue
+    }
+    const hostBefore = candidate.slice(hostStart, index)
+    if (
+      hostBefore.includes('.') ||
+      hostBefore.includes('\u3002') ||
+      hostBefore.includes('\u00b7') ||
+      hostBefore.toLowerCase() === 'localhost'
+    ) {
+      return candidate.slice(0, index)
+    }
+  }
+  return candidate
 }
 
 function parseUrl(candidate: string): URL | null {
